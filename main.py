@@ -5,6 +5,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 BOT_TOKEN = "8603545111:AAEzEkr-BYGyrWe5H6slycIqSm_7JIcl6Z0"
 bot = telebot.TeleBot(BOT_TOKEN)
+BOT_USERNAME = bot.get_me().username
 
 # Shortener Configuration
 SHORTENER_API_URL = "https://indianshortner.in/api"
@@ -25,32 +26,40 @@ verified_users = {}
 def send_welcome(message):
     # Check if the user is coming back from a shortener link
     text_parts = message.text.split()
-    if len(text_parts) > 1 and text_parts[1].startswith("get_"):
-        # The user has clicked the shortener link and returned to the bot
-        movie_key = text_parts[1].replace("get_", "")
-        
-        # Check if the movie exists
-        file_id = movies_db.get(movie_key)
-        movie_name = movies_names.get(movie_key, "your movie")
-        
-        if file_id:
-            # Mark user as verified
+    if len(text_parts) > 1:
+        if text_parts[1].startswith("get_"):
+            # The user has clicked the shortener link and returned to the bot
+            movie_key = text_parts[1].replace("get_", "")
+            
+            # Check if the movie exists
+            file_id = movies_db.get(movie_key)
+            movie_name = movies_names.get(movie_key, "your movie")
+            
+            if file_id:
+                # Mark user as verified
+                user_id = message.from_user.id
+                verified_users[user_id] = time.time()
+                
+                bot.reply_to(message, f"✅ Verification complete! Sending `{movie_name}`...", parse_mode="Markdown")
+                bot.send_document(message.chat.id, file_id)
+            else:
+                bot.reply_to(message, "❌ Movie link has expired or the movie was removed.")
+            return
+        elif text_parts[1] == "verify":
+            # Generic verification completion
             user_id = message.from_user.id
             verified_users[user_id] = time.time()
-            
-            bot.reply_to(message, f"✅ Verification complete! Sending `{movie_name}`...", parse_mode="Markdown")
-            bot.send_document(message.chat.id, file_id)
-        else:
-            bot.reply_to(message, "❌ Movie link has expired or the movie was removed.")
-        return
+            bot.reply_to(message, "✅ Verification complete! You can now search for your movie again to get it directly.", parse_mode="Markdown")
+            return
 
     # Normal Welcome Message
     welcome_text = (
         "🎬 *Welcome to the Movie world Bot! By Shreyash Jathar* 🎬\n\n"
         "Just type the movie or web series name, then you will get the movie!\n\n"
-        "First you have to verify then you get the movie"
+        "First you have to verify then you get the movie.\n\n"
+        "📺 [Watch How to Verify](https://t.me/c/3981306919/2)"
     )
-    bot.reply_to(message, welcome_text, parse_mode="Markdown")
+    bot.reply_to(message, welcome_text, parse_mode="Markdown", disable_web_page_preview=True)
 
 @bot.message_handler(content_types=['document', 'video'])
 def handle_docs_videos(message):
@@ -116,36 +125,18 @@ def search_movie(message):
             bot.send_document(message.chat.id, movies_db[found_safe_key])
             return
 
-        bot.reply_to(message, "⏳ Generating secure link...")
-        
-        # Get Bot Username dynamically
-        bot_info = bot.get_me()
-        bot_username = bot_info.username
-        
-        # 1. Create the deep link to redirect to the bot
-        deep_link = f"https://t.me/{bot_username}?start=get_{found_safe_key}"
-        
-        # 2. Shorten the deep link using IndianShortner
-        try:
-            api_url = f"{SHORTENER_API_URL}?api={SHORTENER_API_KEY}&url={deep_link}"
-            response = requests.get(api_url).json()
-            if response.get("status") == "success":
-                short_link = response.get("shortenedUrl")
-            else:
-                short_link = deep_link # fallback if API fails
-        except Exception as e:
-            short_link = deep_link # fallback if API request fails
+        short_link = "https://indianshortner.in/fVJaKrXI"
             
-        # 3. Send the short link to the user
+        # Send the short link to the user
         reply_text = (
             f"🍿 *Movie Found:* `{found_original_name}`\n\n"
             f"⚠️ *Verification Required*\n"
-            f"Please click the button below to verify. After verification, you will get the movie file directly here.\n\n"
+            f"Please click the button below to verify.\n\n"
             f"🔗 Link: {short_link}"
         )
         
         markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("Verify & Get Movie 📥", url=short_link))
+        markup.add(InlineKeyboardButton("Verify 📥", url=short_link))
         
         bot.send_message(message.chat.id, reply_text, parse_mode="Markdown", reply_markup=markup)
     else:
