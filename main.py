@@ -341,6 +341,18 @@ def handle_docs_videos(message):
     db_add_movie(safe_key, original_name, file_id)
     bot.reply_to(message, f"✅ Movie `{original_name}` saved to database.\n\nYou can search for it by typing:\n`{original_name}`", parse_mode="Markdown")
 
+    def notify_users():
+        users = db_get_users()
+        notification_text = f"🆕 *New Movie Added!*\n\n🍿 `{original_name}` is now available in the bot!\n\nSearch for it now to watch!"
+        for uid in users:
+            try:
+                bot.send_message(uid, notification_text, parse_mode="Markdown")
+                time.sleep(0.05)
+            except Exception:
+                pass
+
+    threading.Thread(target=notify_users, daemon=True).start()
+
 
 @bot.message_handler(content_types=['text'])
 def search_movie(message):
@@ -359,17 +371,28 @@ def search_movie(message):
     query = message.text.strip()
     results = db_search_movies(query)
     
+    user_data = db_get_user(user_id)
+    is_vip = user_data[2] if user_data and len(user_data) > 2 else 0
+    
+    if is_vip == 0:
+        filtered_results = []
+        for res in results:
+            name_lower = res[1].lower()
+            if not any(q in name_lower for q in ['720p', '1080p', '2160p', '4k']):
+                filtered_results.append(res)
+        
+        if len(filtered_results) == 0 and len(results) > 0:
+            bot.reply_to(message, "❌ *Premium Content!*\n\nThe requested movie is only available in HD (720p, 1080p, etc.). You need a **VIP Subscription** to access HD quality.\n\nUse /plans to upgrade, or try searching for a 480p version.", parse_mode="Markdown")
+            return
+            
+        results = filtered_results
+    
     if len(results) == 0:
         markup = InlineKeyboardMarkup()
         markup.add(InlineKeyboardButton("🙋‍♂️ Request this Movie", callback_data=f"req_{query[:20]}"))
         bot.reply_to(message, f"❌ Sorry, I couldn't find a movie matching `{query}`.", parse_mode="Markdown", reply_markup=markup)
-    elif len(results) == 1:
-        process_movie_selection(message, user_id, results[0][0], results[0][1])
     else:
-        markup = InlineKeyboardMarkup()
-        for res in results[:10]:
-            markup.add(InlineKeyboardButton(res[1], callback_data=f"sel_{res[0][:50]}"))
-        bot.reply_to(message, f"🔍 Found multiple movies for `{query}`.\n\n👇 Please select the one you want:", reply_markup=markup)
+        process_movie_selection(message, user_id, results[0][0], results[0][1])
 
 def process_movie_selection(message_or_call, user_id, found_safe_key, found_original_name):
     chat_id = message_or_call.message.chat.id if hasattr(message_or_call, 'message') else message_or_call.chat.id
