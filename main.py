@@ -14,9 +14,9 @@ BOT_USERNAME = bot.get_me().username
 SHORTENER_API_URL = "https://indianshortner.com/api"
 SHORTENER_API_KEY = "d3a6c313d893910a1b4860b284826b8a2b56bab1"
 
-ADMIN_USERNAME = "jatharpatil"
+ADMIN_USERNAME = "JatharPatil"
 # Force Subscribe Config
-CHANNEL_USERNAME = "@YourChannelUsername" # Change this to your channel username
+CHANNEL_USERNAME = "@Shreyash940"
 
 # --- DATABASE SETUP ---
 def init_db():
@@ -106,7 +106,7 @@ def db_search_movies(query):
 # --- UTILS ---
 def check_membership(user_id):
     """Check if user is subscribed to the channel"""
-    if CHANNEL_USERNAME == "@YourChannelUsername":
+    if CHANNEL_USERNAME == "":
         return True # Skip checking if user hasn't configured it yet
     try:
         member = bot.get_chat_member(CHANNEL_USERNAME, user_id)
@@ -118,7 +118,8 @@ def check_membership(user_id):
         return True 
 
 def is_admin(user):
-    return user.username and user.username.lower() == ADMIN_USERNAME.lower()
+    clean_admin = ADMIN_USERNAME.replace("@", "").lower()
+    return user.username and user.username.lower() == clean_admin
 
 def delete_message_delayed(chat_id, message_id, delay=600):
     """Deletes a message after a specified delay in seconds."""
@@ -154,7 +155,7 @@ def send_welcome(message):
                     movie_data = db_get_movie(pending_movie_key)
                     if movie_data:
                         bot.reply_to(message, f"✅ Verification complete! Sending `{movie_data[0]}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._", parse_mode="Markdown")
-                        msg = bot.send_document(message.chat.id, movie_data[1])
+                        msg = bot.send_document(message.chat.id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
                         delete_message_delayed(message.chat.id, msg.message_id, 600)
                     else:
                         bot.reply_to(message, "✅ Verification complete! However, the movie link expired or was deleted. Please search again.", parse_mode="Markdown")
@@ -202,6 +203,7 @@ def broadcast_message(message):
 @bot.message_handler(commands=['stats', 'users'])
 def show_stats(message):
     if not is_admin(message.from_user):
+        bot.reply_to(message, "❌ Sorry, only the admin can view bot statistics.")
         return
     
     total_users = db_get_users_count()
@@ -293,7 +295,7 @@ def search_movie(message):
         if current_time - last_verified < 43200: # 12 hours
             bot.reply_to(message, f"✅ Verified! Sending `{found_original_name}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._", parse_mode="Markdown")
             movie_data = db_get_movie(found_safe_key)
-            msg = bot.send_document(message.chat.id, movie_data[1])
+            msg = bot.send_document(message.chat.id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
             delete_message_delayed(message.chat.id, msg.message_id, 600)
             return
 
@@ -337,7 +339,8 @@ def handle_request(call):
     for uid in users:
         try:
             user = bot.get_chat(uid)
-            if user.username and user.username.lower() == ADMIN_USERNAME.lower():
+            clean_admin = ADMIN_USERNAME.replace("@", "").lower()
+            if user.username and user.username.lower() == clean_admin:
                 bot.send_message(uid, f"🆕 *New Movie Request*\n\nMovie: `{movie_name}`\nFrom: {user_info}", parse_mode='Markdown')
                 break
         except Exception:
@@ -363,9 +366,37 @@ def query_text(query):
     except Exception:
         pass
 
+def daily_report():
+    """Sends a daily summary to the admin."""
+    while True:
+        time.sleep(86400) # Sleep for 24 hours (86400 seconds)
+        try:
+            total_users = db_get_users_count()
+            total_movies = len(db_get_all_movies())
+            report_text = (
+                "📈 *Daily Bot Report*\n\n"
+                f"👥 *Total Users:* {total_users}\n"
+                f"🎬 *Total Movies:* {total_movies}\n"
+            )
+            users = db_get_users()
+            for uid in users:
+                try:
+                    user = bot.get_chat(uid)
+                    clean_admin = ADMIN_USERNAME.replace("@", "").lower()
+                    if user.username and user.username.lower() == clean_admin:
+                        bot.send_message(uid, report_text, parse_mode='Markdown')
+                        break
+                except Exception:
+                    pass
+        except Exception as e:
+            print(f"Daily report error: {e}")
+
 if __name__ == "__main__":
     from keep_alive import keep_alive
     keep_alive()
+    
+    # Start the daily report background thread
+    threading.Thread(target=daily_report, daemon=True).start()
     
     print("Bot is running...")
     bot.infinity_polling()
