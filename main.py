@@ -341,17 +341,6 @@ def handle_docs_videos(message):
     db_add_movie(safe_key, original_name, file_id)
     bot.reply_to(message, f"✅ Movie `{original_name}` saved to database.\n\nYou can search for it by typing:\n`{original_name}`", parse_mode="Markdown")
 
-    def notify_users():
-        users = db_get_users()
-        notification_text = f"🆕 *New Movie Added!*\n\n🍿 `{original_name}` is now available in the bot!\n\nSearch for it now to watch!"
-        for uid in users:
-            try:
-                bot.send_message(uid, notification_text, parse_mode="Markdown")
-                time.sleep(0.05)
-            except Exception:
-                pass
-
-    threading.Thread(target=notify_users, daemon=True).start()
 
 
 @bot.message_handler(content_types=['text'])
@@ -420,7 +409,7 @@ def process_movie_selection(message_or_call, user_id, found_safe_key, found_orig
 
     target_url = f"https://t.me/{BOT_USERNAME}?start=verify_{verify_token}"
     try:
-        response = requests.get(SHORTENER_API_URL, params={"api": SHORTENER_API_KEY, "url": target_url}).json()
+        response = requests.get(SHORTENER_API_URL, params={"api": SHORTENER_API_KEY, "url": target_url}, timeout=5).json()
         if response.get("status") == "success":
             short_link = response["shortenedUrl"]
         else:
