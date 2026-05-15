@@ -45,7 +45,7 @@ def send_welcome(message):
             else:
                 bot.reply_to(message, "❌ Movie link has expired or the movie was removed.")
             return
-        elif text_parts[1] == "verify":
+        elif text_parts[1].startswith("verify"):
             # Generic verification completion
             user_id = message.from_user.id
             verified_users[user_id] = time.time()
