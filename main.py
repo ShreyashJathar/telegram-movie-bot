@@ -4,6 +4,8 @@ import time
 import sqlite3
 import re
 import threading
+import random
+import string
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, InlineQueryResultArticle, InputTextMessageContent
 
 BOT_TOKEN = "8603545111:AAEzEkr-BYGyrWe5H6slycIqSm_7JIcl6Z0"
@@ -28,6 +30,10 @@ def init_db():
     # Users table for broadcast
     c.execute('''CREATE TABLE IF NOT EXISTS users
                  (user_id INTEGER PRIMARY KEY, last_verified REAL, pending_movie TEXT)''')
+    try:
+        c.execute("ALTER TABLE users ADD COLUMN is_vip INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass # Column already exists
     conn.commit()
     return conn
 
@@ -58,8 +64,16 @@ def db_update_verification(user_id, pending_movie=None):
 
 def db_get_user(user_id):
     c = conn.cursor()
-    c.execute("SELECT last_verified, pending_movie FROM users WHERE user_id = ?", (user_id,))
+    try:
+        c.execute("SELECT last_verified, pending_movie, is_vip FROM users WHERE user_id = ?", (user_id,))
+    except sqlite3.OperationalError:
+        c.execute("SELECT last_verified, pending_movie, 0 FROM users WHERE user_id = ?", (user_id,))
     return c.fetchone()
+
+def db_set_vip(user_id, status=1):
+    c = conn.cursor()
+    c.execute("UPDATE users SET is_vip = ? WHERE user_id = ?", (status, user_id))
+    conn.commit()
 
 def db_clear_pending(user_id):
     c = conn.cursor()
@@ -145,23 +159,31 @@ def send_welcome(message):
 
     text_parts = message.text.split()
     if len(text_parts) > 1:
-        if text_parts[1].startswith("verify"):
+        if text_parts[1].startswith("verify_"):
+            verify_token = text_parts[1].replace("verify_", "")
             user_data = db_get_user(user_id)
             if user_data:
-                pending_movie_key = user_data[1]
-                db_update_verification(user_id) # Set verified time
-                
-                if pending_movie_key:
-                    movie_data = db_get_movie(pending_movie_key)
-                    if movie_data:
-                        bot.reply_to(message, f"✅ Verification complete! Sending `{movie_data[0]}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._", parse_mode="Markdown")
-                        msg = bot.send_document(message.chat.id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
-                        delete_message_delayed(message.chat.id, msg.message_id, 600)
+                pending_movie_str = user_data[1]
+                if pending_movie_str and "|" in pending_movie_str:
+                    pending_movie_key, saved_token = pending_movie_str.split("|")
+                    if verify_token == saved_token:
+                        db_update_verification(user_id) # Set verified time
+                        
+                        movie_data = db_get_movie(pending_movie_key)
+                        if movie_data:
+                            bot.reply_to(message, f"✅ Verification complete! Sending `{movie_data[0]}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._", parse_mode="Markdown")
+                            msg = bot.send_document(message.chat.id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
+                            delete_message_delayed(message.chat.id, msg.message_id, 600)
+                        else:
+                            bot.reply_to(message, "✅ Verification complete! However, the movie link expired or was deleted. Please search again.", parse_mode="Markdown")
+                        db_clear_pending(user_id)
                     else:
-                        bot.reply_to(message, "✅ Verification complete! However, the movie link expired or was deleted. Please search again.", parse_mode="Markdown")
-                    db_clear_pending(user_id)
+                        bot.reply_to(message, "❌ Invalid or expired verification link. Please search for the movie again.", parse_mode="Markdown")
                 else:
-                    bot.reply_to(message, "✅ Verification complete! You can now search for your movie again to get it directly.", parse_mode="Markdown")
+                    bot.reply_to(message, "❌ No pending verification found. Please search for the movie again.", parse_mode="Markdown")
+            return
+        elif text_parts[1] == "verify":
+            bot.reply_to(message, "❌ Invalid verification link. You must use the link provided by the bot.", parse_mode="Markdown")
             return
 
     # Normal Welcome Message
@@ -169,12 +191,41 @@ def send_welcome(message):
         "🎬 *Welcome to the Movie world Bot! By Shreyash Jathar* 🎬\n\n"
         "Just type the movie or web series name, then you will get the movie!\n\n"
         "First you have to verify then you get the movie.\n\n"
+        "🌟 *VIP Feature*\n"
+        "Want to skip the verification link? Become a VIP member and get movies instantly without any wait!\n"
+        "Contact the admin (@JatharPatil) to get VIP access.\n"
         "Example: \n"
         "`Dhurander 2026 1080p`\n"
         "`Mirzapur S01 E01`\n\n"
-        "📺 [Watch How to Verify](https://t.me/c/3981306919/2)"
+        "📺 [Watch How to Verify](https://t.me/how_to_Verify_Movie)"
     )
     bot.reply_to(message, welcome_text, parse_mode="Markdown", disable_web_page_preview=True)
+
+@bot.message_handler(commands=['id'])
+def send_user_id(message):
+    bot.reply_to(message, f"🆔 Your Telegram ID is: `{message.from_user.id}`\n\nSend this ID to the admin to get VIP access.", parse_mode="Markdown")
+
+@bot.message_handler(commands=['plans', 'vip'])
+def show_plans(message):
+    plans_text = (
+        "💎 *VIP Subscription Plans* 💎\n\n"
+        "🥉 *Basic Plan – ₹49/month*\n"
+        "*Features:*\n"
+        "• Access to trending movie recommendations\n"
+        "• 5 movie searches per day\n"
+        "• Basic chatbot support\n"
+        "• Watchlist creation\n"
+        "• Movie ratings and reviews\n\n"
+        "🥇 *Standard Plan – ₹99/month*\n"
+        "*Features:*\n"
+        "• Unlimited movie searches\n"
+        "• Personalized movie recommendations\n"
+        "• HD trailer access\n"
+        "• Priority chatbot response\n"
+        "• Weekly new-release alerts\n\n"
+        "📲 *To upgrade, contact the Admin:* @JatharPatil\n"
+    )
+    bot.reply_to(message, plans_text, parse_mode="Markdown")
 
 
 @bot.message_handler(commands=['broadcast'])
@@ -199,6 +250,30 @@ def broadcast_message(message):
             pass
     bot.edit_message_text(f"✅ Broadcast finished. Sent to {success}/{len(users)} users.", message.chat.id, msg.message_id)
 
+
+@bot.message_handler(commands=['addvip'])
+def add_vip(message):
+    if not is_admin(message.from_user):
+        bot.reply_to(message, "❌ You are not authorized.")
+        return
+    try:
+        uid = int(message.text.split()[1])
+        db_set_vip(uid, 1)
+        bot.reply_to(message, f"✅ User {uid} is now a VIP.")
+    except Exception:
+        bot.reply_to(message, "Usage: `/addvip <user_id>`", parse_mode="Markdown")
+
+@bot.message_handler(commands=['removevip'])
+def remove_vip(message):
+    if not is_admin(message.from_user):
+        bot.reply_to(message, "❌ You are not authorized.")
+        return
+    try:
+        uid = int(message.text.split()[1])
+        db_set_vip(uid, 0)
+        bot.reply_to(message, f"✅ User {uid} is no longer a VIP.")
+    except Exception:
+        bot.reply_to(message, "Usage: `/removevip <user_id>`", parse_mode="Markdown")
 
 @bot.message_handler(commands=['stats', 'users'])
 def show_stats(message):
@@ -284,47 +359,82 @@ def search_movie(message):
     query = message.text.strip()
     results = db_search_movies(query)
     
-    if results:
-        found_safe_key = results[0][0]
-        found_original_name = results[0][1]
-        
-        user_data = db_get_user(user_id)
-        last_verified = user_data[0] if user_data else 0
-        current_time = time.time()
-        
-        if current_time - last_verified < 43200: # 12 hours
-            bot.reply_to(message, f"✅ Verified! Sending `{found_original_name}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._", parse_mode="Markdown")
-            movie_data = db_get_movie(found_safe_key)
-            msg = bot.send_document(message.chat.id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
-            delete_message_delayed(message.chat.id, msg.message_id, 600)
-            return
-
-        db_update_verification(user_id, pending_movie=found_safe_key)
-
-        target_url = f"https://t.me/{BOT_USERNAME}?start=verify"
-        try:
-            response = requests.get(SHORTENER_API_URL, params={"api": SHORTENER_API_KEY, "url": target_url}).json()
-            if response.get("status") == "success":
-                short_link = response["shortenedUrl"]
-            else:
-                short_link = target_url
-        except Exception:
-            short_link = target_url
-            
-        reply_text = (
-            f"🍿 *Movie Found:* `{found_original_name}`\n\n"
-            f"⚠️ *Verification Required*\n"
-            f"Please click the button below to verify.\n\n"
-            f"🔗 Link: {short_link}"
-        )
-        
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("Verify 📥", url=short_link))
-        bot.send_message(message.chat.id, reply_text, parse_mode="Markdown", reply_markup=markup)
-    else:
+    if len(results) == 0:
         markup = InlineKeyboardMarkup()
         markup.add(InlineKeyboardButton("🙋‍♂️ Request this Movie", callback_data=f"req_{query[:20]}"))
         bot.reply_to(message, f"❌ Sorry, I couldn't find a movie matching `{query}`.", parse_mode="Markdown", reply_markup=markup)
+    elif len(results) == 1:
+        process_movie_selection(message, user_id, results[0][0], results[0][1])
+    else:
+        markup = InlineKeyboardMarkup()
+        for res in results[:10]:
+            markup.add(InlineKeyboardButton(res[1], callback_data=f"sel_{res[0][:50]}"))
+        bot.reply_to(message, f"🔍 Found multiple movies for `{query}`.\n\n👇 Please select the one you want:", reply_markup=markup)
+
+def process_movie_selection(message_or_call, user_id, found_safe_key, found_original_name):
+    chat_id = message_or_call.message.chat.id if hasattr(message_or_call, 'message') else message_or_call.chat.id
+    
+    user_data = db_get_user(user_id)
+    last_verified = user_data[0] if user_data else 0
+    is_vip = user_data[2] if user_data and len(user_data) > 2 else 0
+    current_time = time.time()
+    
+    if is_vip == 1 or current_time - last_verified < 43200: # VIP or Verified within 12 hours
+        text = f"✅ Sending `{found_original_name}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._"
+        if hasattr(message_or_call, 'message'):
+            bot.edit_message_text(text, chat_id, message_or_call.message.message_id, parse_mode="Markdown")
+        else:
+            bot.send_message(chat_id, text, parse_mode="Markdown")
+            
+        movie_data = db_get_movie(found_safe_key)
+        if movie_data:
+            msg = bot.send_document(chat_id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
+            delete_message_delayed(chat_id, msg.message_id, 600)
+        return
+
+    verify_token = "".join(random.choices(string.ascii_letters + string.digits, k=10))
+    db_update_verification(user_id, pending_movie=f"{found_safe_key}|{verify_token}")
+
+    target_url = f"https://t.me/{BOT_USERNAME}?start=verify_{verify_token}"
+    try:
+        response = requests.get(SHORTENER_API_URL, params={"api": SHORTENER_API_KEY, "url": target_url}).json()
+        if response.get("status") == "success":
+            short_link = response["shortenedUrl"]
+        else:
+            short_link = target_url
+    except Exception:
+        short_link = target_url
+        
+    reply_text = (
+        f"🍿 *Movie Selected:* `{found_original_name}`\n\n"
+        f"⚠️ *Verification Required*\n"
+        f"Please click the button below to verify.\n\n"
+        f"🔗 Link: {short_link}"
+    )
+    
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("Verify 📥", url=short_link))
+    
+    if hasattr(message_or_call, 'message'):
+        bot.edit_message_text(reply_text, chat_id, message_or_call.message.message_id, parse_mode="Markdown", reply_markup=markup)
+    else:
+        bot.send_message(chat_id, reply_text, parse_mode="Markdown", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("sel_"))
+def handle_movie_selection(call):
+    safe_key = call.data.replace("sel_", "")
+    user_id = call.from_user.id
+    
+    if not check_membership(user_id):
+        bot.answer_callback_query(call.id, "You must join the channel first!", show_alert=True)
+        return
+        
+    movie_data = db_get_movie(safe_key)
+    if movie_data:
+        bot.answer_callback_query(call.id, "Processing...")
+        process_movie_selection(call, user_id, safe_key, movie_data[0])
+    else:
+        bot.answer_callback_query(call.id, "Movie not found!", show_alert=True)
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("req_"))
 def handle_request(call):
