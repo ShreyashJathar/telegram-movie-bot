@@ -1,524 +1,523 @@
-import telebot
+import uuid
+import telegram
+from telegram.constants import ChatAction
+from utils import *
+import logging
+import os
 import requests
-import time
-import sqlite3
-import re
-import threading
-import random
-import string
-from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton, InlineQueryResultArticle, InputTextMessageContent
+from web_scrappers.netnaija import netnaija_web_scrapper
+from web_scrappers.tfpdl import tfpdl
+from web_scrappers.torrent_1337x import search_torrent1337x
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, InputMediaPhoto
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    ApplicationHandlerStop,
+    CommandHandler,
+    InvalidCallbackData,
+    ContextTypes,
+    ConversationHandler,
+    MessageHandler,
+    filters
+)
 
-BOT_TOKEN = "8603545111:AAEzEkr-BYGyrWe5H6slycIqSm_7JIcl6Z0"
-bot = telebot.TeleBot(BOT_TOKEN)
-BOT_USERNAME = bot.get_me().username
+api_key = os.environ.get('tmdbApiKey')
+PORT = int(os.environ.get('PORT', '8443'))
+logger = logging.getLogger(__name__)
 
-# Configurations
-SHORTENER_API_URL = "https://indianshortner.com/api"
-SHORTENER_API_KEY = "d3a6c313d893910a1b4860b284826b8a2b56bab1"
+TOKEN = os.environ.get('TOKEN')
+name = ''
 
-ADMIN_USERNAME = "JatharPatil"
-# Force Subscribe Config
-CHANNEL_USERNAME = "@Shreyash940"
+logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+                    level=logging.INFO)
 
-# --- DATABASE SETUP ---
-def init_db():
-    conn = sqlite3.connect('database.db', check_same_thread=False)
-    c = conn.cursor()
-    # Movies table
-    c.execute('''CREATE TABLE IF NOT EXISTS movies
-                 (safe_key TEXT PRIMARY KEY, original_name TEXT, file_id TEXT)''')
-    # Users table for broadcast
-    c.execute('''CREATE TABLE IF NOT EXISTS users
-                 (user_id INTEGER PRIMARY KEY, last_verified REAL, pending_movie TEXT)''')
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN is_vip INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass # Column already exists
-    conn.commit()
-    return conn
+ACTION, FINISH = range(2)
+DOWNLOAD, DETAILS, = range(2)
 
-conn = init_db()
+ONE, TWO = range(2)
+START_ROUTES, END_ROUTES = range(2)
+# Callback data
+THREE, FOUR = range(4)
 
-def db_add_user(user_id):
-    c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO users (user_id, last_verified, pending_movie) VALUES (?, 0, NULL)", (user_id,))
-    conn.commit()
+ResultsCache = {}
+ResultsPerPage = 1
 
-def db_get_users():
-    c = conn.cursor()
-    c.execute("SELECT user_id FROM users")
-    return [row[0] for row in c.fetchall()]
-
-def db_get_users_count():
-    c = conn.cursor()
-    c.execute("SELECT COUNT(user_id) FROM users")
-    return c.fetchone()[0]
-
-def db_update_verification(user_id, pending_movie=None):
-    c = conn.cursor()
-    if pending_movie:
-        c.execute("UPDATE users SET pending_movie = ? WHERE user_id = ?", (pending_movie, user_id))
-    else:
-        c.execute("UPDATE users SET last_verified = ? WHERE user_id = ?", (time.time(), user_id))
-    conn.commit()
-
-def db_get_user(user_id):
-    c = conn.cursor()
-    try:
-        c.execute("SELECT last_verified, pending_movie, is_vip FROM users WHERE user_id = ?", (user_id,))
-    except sqlite3.OperationalError:
-        c.execute("SELECT last_verified, pending_movie, 0 FROM users WHERE user_id = ?", (user_id,))
-    return c.fetchone()
-
-def db_set_vip(user_id, status=1):
-    c = conn.cursor()
-    c.execute("UPDATE users SET is_vip = ? WHERE user_id = ?", (status, user_id))
-    conn.commit()
-
-def db_clear_pending(user_id):
-    c = conn.cursor()
-    c.execute("UPDATE users SET pending_movie = NULL WHERE user_id = ?", (user_id,))
-    conn.commit()
-
-def db_add_movie(safe_key, original_name, file_id):
-    c = conn.cursor()
-    c.execute("REPLACE INTO movies (safe_key, original_name, file_id) VALUES (?, ?, ?)", (safe_key, original_name, file_id))
-    conn.commit()
-
-def db_get_movie(safe_key):
-    c = conn.cursor()
-    c.execute("SELECT original_name, file_id FROM movies WHERE safe_key = ?", (safe_key,))
-    return c.fetchone()
-
-def db_get_all_movies():
-    c = conn.cursor()
-    c.execute("SELECT safe_key, original_name FROM movies")
-    return c.fetchall()
-
-def db_delete_movie(safe_key):
-    c = conn.cursor()
-    c.execute("DELETE FROM movies WHERE safe_key = ?", (safe_key,))
-    conn.commit()
-
-def db_search_movies(query):
-    c = conn.cursor()
-    words = query.lower().split()
-    if not words:
-        return []
-    
-    query_parts = []
-    params = []
-    for word in words:
-        query_parts.append("LOWER(original_name) LIKE ?")
-        params.append(f"%{word}%")
-        
-    sql = "SELECT safe_key, original_name FROM movies WHERE " + " AND ".join(query_parts)
-    c.execute(sql, tuple(params))
-    return c.fetchall()
+LinksCache = {}
 
 
-# --- UTILS ---
-def check_membership(user_id):
-    """Check if user is subscribed to the channel"""
-    if CHANNEL_USERNAME == "":
-        return True # Skip checking if user hasn't configured it yet
-    try:
-        member = bot.get_chat_member(CHANNEL_USERNAME, user_id)
-        if member.status in ['member', 'administrator', 'creator']:
-            return True
-        return False
-    except Exception as e:
-        # If bot is not admin in channel, or channel doesn't exist, allow pass
-        return True 
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        'Welcome To Terader Movie Hub the place where movie links meet!..../usage if you are having issues.')
 
-def is_admin(user):
-    clean_admin = ADMIN_USERNAME.replace("@", "").lower()
-    return user.username and user.username.lower() == clean_admin
 
-def delete_message_delayed(chat_id, message_id, delay=600):
-    """Deletes a message after a specified delay in seconds."""
-    def delete():
-        try:
-            bot.delete_message(chat_id, message_id)
-        except Exception as e:
-            print(f"Failed to delete message: {e}")
-    threading.Timer(delay, delete).start()
+async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Check if the user belongs to the telegram group"""
+    chat = context.bot
+    chat = chat.getChatMember(user_id=update.effective_user.id, chat_id='@teradermoviehub')
+    result = await chat
+    if result.status == 'left':
+        await update.message.reply_text('You have to be on the telegram channel first!')
+        await update.message.reply_text(parse_mode='HTML', text='https://t.me/teradermoviehub')
+        raise ApplicationHandlerStop
 
-# --- HANDLERS ---
 
-@bot.message_handler(commands=['start', 'help'])
-def send_welcome(message):
-    user_id = message.from_user.id
-    db_add_user(user_id)
-    
-    if not check_membership(user_id):
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("📢 Join Channel", url=f"https://t.me/{CHANNEL_USERNAME[1:]}"))
-        bot.reply_to(message, "🛑 *Wait!* You must join our channel to use this bot.\n\nJoin and then send /start again.", parse_mode='Markdown', reply_markup=markup)
+async def handle_pagination(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle Pagination requests"""
+    query = update.callback_query
+    data = query.data
+
+    user_id = query.message.chat_id
+    pagination_id, page = data.split('-')[1].split(':')
+
+    # check if the callback is valid
+    if page == 0:
         return
 
-    text_parts = message.text.split()
-    if len(text_parts) > 1:
-        if text_parts[1].startswith("verify_"):
-            verify_token = text_parts[1].replace("verify_", "")
-            user_data = db_get_user(user_id)
-            if user_data:
-                pending_movie_str = user_data[1]
-                if pending_movie_str and "|" in pending_movie_str:
-                    pending_movie_key, saved_token = pending_movie_str.split("|")
-                    if verify_token == saved_token:
-                        db_update_verification(user_id) # Set verified time
-                        
-                        movie_data = db_get_movie(pending_movie_key)
-                        if movie_data:
-                            bot.reply_to(message, f"✅ Verification complete! Sending `{movie_data[0]}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._", parse_mode="Markdown")
-                            msg = bot.send_document(message.chat.id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
-                            delete_message_delayed(message.chat.id, msg.message_id, 600)
-                        else:
-                            bot.reply_to(message, "✅ Verification complete! However, the movie link expired or was deleted. Please search again.", parse_mode="Markdown")
-                        db_clear_pending(user_id)
-                    else:
-                        bot.reply_to(message, "❌ Invalid or expired verification link. Please search for the movie again.", parse_mode="Markdown")
-                else:
-                    bot.reply_to(message, "❌ No pending verification found. Please search for the movie again.", parse_mode="Markdown")
+    # Check if the results for the current page are already in the cache
+    cache_key = ResultsCache.get(user_id, None)
+
+    if cache_key:
+        results = cache_key.get(pagination_id)
+        if not results:
+            # the user has a list of movies but this current one is old/deleted
+            await query.answer(text="Message Expired\nPlease resend request", show_alert=True)
             return
-        elif text_parts[1] == "verify":
-            bot.reply_to(message, "❌ Invalid verification link. You must use the link provided by the bot.", parse_mode="Markdown")
-            return
+        results = results[0]
+        pages_length = int(len(results))
+        results = results.get(page)
 
-    # Normal Welcome Message
-    welcome_text = (
-        "🎬 *Welcome to the Movie world Bot! By Shreyash Jathar* 🎬\n\n"
-        "Just type the movie or web series name, then you will get the movie!\n\n"
-        "First you have to verify then you get the movie.\n\n"
-        "🌟 *VIP Feature*\n"
-        "Want to skip the verification link? Become a VIP member and get movies instantly without any wait!\n"
-        "Contact the admin (@JatharPatil) to get VIP access.\n"
-        "Example: \n"
-        "`Dhurander 2026 1080p`\n"
-        "`Mirzapur S01 E01`\n\n"
-        "📺 [Watch How to Verify](https://t.me/how_to_Verify_Movie)"
-    )
-    bot.reply_to(message, welcome_text, parse_mode="Markdown", disable_web_page_preview=True)
-
-@bot.message_handler(commands=['id'])
-def send_user_id(message):
-    bot.reply_to(message, f"🆔 Your Telegram ID is: `{message.from_user.id}`\n\nSend this ID to the admin to get VIP access.", parse_mode="Markdown")
-
-@bot.message_handler(commands=['plans', 'vip'])
-def show_plans(message):
-    plans_text = (
-        "💎 *VIP Subscription Plans* 💎\n\n"
-        "🥉 *Basic Plan – ₹49/month*\n"
-        "*Features:*\n"
-        "• Access to trending movie recommendations\n"
-        "• 5 movie searches per day\n"
-        "• Basic chatbot support\n"
-        "• Watchlist creation\n"
-        "• Movie ratings and reviews\n\n"
-        "🥇 *Standard Plan – ₹99/month*\n"
-        "*Features:*\n"
-        "• Unlimited movie searches\n"
-        "• Personalized movie recommendations\n"
-        "• HD trailer access\n"
-        "• Priority chatbot response\n"
-        "• Weekly new-release alerts\n\n"
-        "📲 *To upgrade, contact the Admin:* @JatharPatil\n"
-    )
-    bot.reply_to(message, plans_text, parse_mode="Markdown")
-
-
-@bot.message_handler(commands=['broadcast'])
-def broadcast_message(message):
-    if not is_admin(message.from_user):
-        bot.reply_to(message, "❌ You are not authorized.")
-        return
-    
-    text = message.text.replace('/broadcast', '').strip()
-    if not text:
-        bot.reply_to(message, "Please provide a message. Example: `/broadcast Hello everyone!`")
-        return
-        
-    users = db_get_users()
-    success = 0
-    msg = bot.reply_to(message, f"Broadcasting to {len(users)} users...")
-    for uid in users:
-        try:
-            bot.send_message(uid, f"📢 *Announcement*\n\n{text}", parse_mode='Markdown')
-            success += 1
-        except Exception:
-            pass
-    bot.edit_message_text(f"✅ Broadcast finished. Sent to {success}/{len(users)} users.", message.chat.id, msg.message_id)
-
-
-@bot.message_handler(commands=['addvip'])
-def add_vip(message):
-    if not is_admin(message.from_user):
-        bot.reply_to(message, "❌ You are not authorized.")
-        return
-    try:
-        uid = int(message.text.split()[1])
-        db_set_vip(uid, 1)
-        bot.reply_to(message, f"✅ User {uid} is now a VIP.")
-    except Exception:
-        bot.reply_to(message, "Usage: `/addvip <user_id>`", parse_mode="Markdown")
-
-@bot.message_handler(commands=['removevip'])
-def remove_vip(message):
-    if not is_admin(message.from_user):
-        bot.reply_to(message, "❌ You are not authorized.")
-        return
-    try:
-        uid = int(message.text.split()[1])
-        db_set_vip(uid, 0)
-        bot.reply_to(message, f"✅ User {uid} is no longer a VIP.")
-    except Exception:
-        bot.reply_to(message, "Usage: `/removevip <user_id>`", parse_mode="Markdown")
-
-@bot.message_handler(commands=['stats', 'users'])
-def show_stats(message):
-    if not is_admin(message.from_user):
-        bot.reply_to(message, "❌ Sorry, only the admin can view bot statistics.")
-        return
-    
-    total_users = db_get_users_count()
-    total_movies = len(db_get_all_movies())
-    
-    stats_text = (
-        "📊 *Bot Statistics*\n\n"
-        f"👥 *Total Users:* {total_users}\n"
-        f"🎬 *Total Movies:* {total_movies}\n"
-    )
-    bot.reply_to(message, stats_text, parse_mode="Markdown")
-
-
-@bot.message_handler(commands=['list'])
-def list_movies(message):
-    if not is_admin(message.from_user):
-        return
-    movies = db_get_all_movies()
-    if not movies:
-        bot.reply_to(message, "No movies in database.")
-        return
-    
-    text = "📂 *All Movies:*\n\n"
-    for m in movies:
-        text += f"- `{m[1]}` (/del_{m[0]})\n"
-    
-    if len(text) > 4000:
-        bot.reply_to(message, f"Total movies: {len(movies)}. Too many to list in one message.")
+        # answer the callback
+        await query.answer()
     else:
-        bot.reply_to(message, text, parse_mode="Markdown")
-
-@bot.message_handler(func=lambda message: message.text and message.text.startswith('/del_'))
-def delete_movie(message):
-    if not is_admin(message.from_user):
-        bot.reply_to(message, "❌ Sorry, only the admin can delete movies from the database.")
-        return
-    safe_key = message.text.replace('/del_', '').strip()
-    db_delete_movie(safe_key)
-    bot.reply_to(message, f"✅ Movie `{safe_key}` deleted.")
-
-
-@bot.message_handler(content_types=['document', 'video'])
-def handle_docs_videos(message):
-    if not is_admin(message.from_user):
-        bot.reply_to(message, "❌ Sorry, only the admin can add movies.")
+        # the user doesn't have any list of movies probably the server restarted
+        await query.answer(text="Message Expired\nPlease resend request", show_alert=True)
         return
 
-    file_name = ""
-    file_id = ""
-    if message.document:
-        file_name = message.document.file_name or "document_file"
-        file_id = message.document.file_id
-    elif message.video:
-        file_name = message.video.file_name or "video_file"
-        file_id = message.video.file_id
+    page = int(page)
 
-    original_name = file_name.rsplit('.', 1)[0] if '.' in file_name else file_name
-    safe_key = re.sub(r'[^a-zA-Z0-9]', '', original_name.lower())
-    
-    db_add_movie(safe_key, original_name, file_id)
-    bot.reply_to(message, f"✅ Movie `{original_name}` saved to database.\n\nYou can search for it by typing:\n`{original_name}`", parse_mode="Markdown")
+    # Create a list of button labels for the pagination buttons
+    button_labels = []
+    if page > 1:
+        button_labels.append('<< Prev')
 
+    button_labels.append('🗒 {}/{}'.format(page, pages_length))
 
+    # check if the search results are more
+    if pages_length > page:
+        button_labels.append('Next >>')
 
-@bot.message_handler(content_types=['text'])
-def search_movie(message):
-    if message.text.startswith('/'):
-        return
-        
-    user_id = message.from_user.id
-    db_add_user(user_id)
-    
-    if not check_membership(user_id):
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("📢 Join Channel", url=f"https://t.me/{CHANNEL_USERNAME[1:]}"))
-        bot.reply_to(message, "🛑 *Wait!* You must join our channel to use this bot.", parse_mode='Markdown', reply_markup=markup)
-        return
-
-    query = message.text.strip()
-    results = db_search_movies(query)
-    
-    user_data = db_get_user(user_id)
-    is_vip = user_data[2] if user_data and len(user_data) > 2 else 0
-    
-    if is_vip == 0:
-        filtered_results = []
-        for res in results:
-            name_lower = res[1].lower()
-            if not any(q in name_lower for q in ['720p', '1080p', '2160p', '4k']):
-                filtered_results.append(res)
-        
-        if len(filtered_results) == 0 and len(results) > 0:
-            bot.reply_to(message, "❌ *Premium Content!*\n\nThe requested movie is only available in HD (720p, 1080p, etc.). You need a **VIP Subscription** to access HD quality.\n\nUse /plans to upgrade, or try searching for a 480p version.", parse_mode="Markdown")
-            return
-            
-        results = filtered_results
-    
-    if len(results) == 0:
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("🙋‍♂️ Request this Movie", callback_data=f"req_{query[:20]}"))
-        bot.reply_to(message, f"❌ Sorry, I couldn't find a movie matching `{query}`.", parse_mode="Markdown", reply_markup=markup)
-    else:
-        process_movie_selection(message, user_id, results[0][0], results[0][1])
-
-def process_movie_selection(message_or_call, user_id, found_safe_key, found_original_name):
-    chat_id = message_or_call.message.chat.id if hasattr(message_or_call, 'message') else message_or_call.chat.id
-    
-    user_data = db_get_user(user_id)
-    last_verified = user_data[0] if user_data else 0
-    is_vip = user_data[2] if user_data and len(user_data) > 2 else 0
-    current_time = time.time()
-    
-    if is_vip == 1 or current_time - last_verified < 43200: # VIP or Verified within 12 hours
-        text = f"✅ Sending `{found_original_name}`...\n\n_⚠️ This file will be deleted automatically in 10 minutes._"
-        if hasattr(message_or_call, 'message'):
-            bot.edit_message_text(text, chat_id, message_or_call.message.message_id, parse_mode="Markdown")
+    # Create the pagination buttons using InlineKeyboardButton
+    buttons = []
+    for label in button_labels:
+        if label == '<< Prev':
+            buttons.append(telegram.InlineKeyboardButton(text=label,
+                                                         callback_data='page-{}:{}'.format(pagination_id, page-1)))
+        elif label == 'Next >>':
+            buttons.append(telegram.InlineKeyboardButton(text=label,
+                                                         callback_data='page-{}:{}'.format(pagination_id, page+1)))
         else:
-            bot.send_message(chat_id, text, parse_mode="Markdown")
-            
-        movie_data = db_get_movie(found_safe_key)
-        if movie_data:
-            msg = bot.send_document(chat_id, movie_data[1], caption="*Provide by SHREYASH JATHAR.*", parse_mode="Markdown")
-            delete_message_delayed(chat_id, msg.message_id, 600)
-        return
+            buttons.append(telegram.InlineKeyboardButton(text=label,
+                                                         callback_data='page-{}:0'.format(pagination_id)))
 
-    verify_token = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    db_update_verification(user_id, pending_movie=f"{found_safe_key}|{verify_token}")
+    # Create an InlineKeyboardMarkup object with the pagination buttons
+    reply_markup = telegram.InlineKeyboardMarkup([buttons])
 
-    target_url = f"https://t.me/{BOT_USERNAME}?start=verify_{verify_token}"
-    try:
-        response = requests.get(SHORTENER_API_URL, params={"api": SHORTENER_API_KEY, "url": target_url}, timeout=5).json()
-        if response.get("status") == "success":
-            short_link = response["shortenedUrl"]
-        else:
-            short_link = target_url
-    except Exception:
-        short_link = target_url
-        
-    reply_text = (
-        f"🍿 *Movie Selected:* `{found_original_name}`\n\n"
-        f"⚠️ *Verification Required*\n"
-        f"Please click the button below to verify.\n\n"
-        f"🔗 Link: {short_link}"
-    )
-    
-    markup = InlineKeyboardMarkup()
-    markup.add(InlineKeyboardButton("Verify 📥", url=short_link))
-    
-    if hasattr(message_or_call, 'message'):
-        bot.edit_message_text(reply_text, chat_id, message_or_call.message.message_id, parse_mode="Markdown", reply_markup=markup)
+    movie_poster_url = f'https://image.tmdb.org/t/p/w500{results["poster_path"]}'
+    file_obj = await get_raw_image(movie_poster_url)
+
+    # title_key might be saved as either name or title
+    if results.get('title'):
+        title_key = 'title'
+        release_date_key = 'release_date'
     else:
-        bot.send_message(chat_id, reply_text, parse_mode="Markdown", reply_markup=markup)
+        title_key = 'name'
+        release_date_key = 'first_air_date'
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("sel_"))
-def handle_movie_selection(call):
-    safe_key = call.data.replace("sel_", "")
-    user_id = call.from_user.id
-    
-    if not check_membership(user_id):
-        bot.answer_callback_query(call.id, "You must join the channel first!", show_alert=True)
-        return
-        
-    movie_data = db_get_movie(safe_key)
-    if movie_data:
-        bot.answer_callback_query(call.id, "Processing...")
-        process_movie_selection(call, user_id, safe_key, movie_data[0])
-    else:
-        bot.answer_callback_query(call.id, "Movie not found!", show_alert=True)
+    link_prefix = 'm' if title_key == 'title' else 's'
+    link = '/{}_{}'.format(link_prefix, results['id'])
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("req_"))
-def handle_request(call):
-    movie_name = call.data.replace("req_", "")
-    user_info = f"{call.from_user.first_name} (@{call.from_user.username if call.from_user.username else call.from_user.id})"
-    
-    bot.answer_callback_query(call.id, "✅ Request sent to Admin!")
-    bot.edit_message_text(f"✅ Your request for *{movie_name}* has been sent to the admin.", call.message.chat.id, call.message.message_id, parse_mode='Markdown')
-    
-    # Notify Admin
-    users = db_get_users()
-    for uid in users:
+    movie_caption = f"🎬Title: {results[title_key]}\n " \
+                    f"📃Click to view: {link}\n " \
+                    f"🔤Language: {results['original_language']}\n " \
+                    f"🎯Released: {month_converter(results[release_date_key])}\n" \
+                    f" ✅Voted: {results['vote_average']}"
+
+    # check if the file was gotten and converted to an image in the case of movies that don't have pictures
+    if file_obj:
+        await update.effective_user.send_chat_action(action=ChatAction.UPLOAD_PHOTO)
+        # Send the current page of results to the user with the pagination buttons
+        photo = InputMediaPhoto(media=file_obj, caption=movie_caption)
         try:
-            user = bot.get_chat(uid)
-            clean_admin = ADMIN_USERNAME.replace("@", "").lower()
-            if user.username and user.username.lower() == clean_admin:
-                bot.send_message(uid, f"🆕 *New Movie Request*\n\nMovie: `{movie_name}`\nFrom: {user_info}", parse_mode='Markdown')
-                break
-        except Exception:
+            # this would occur when the button is pressed more than once so the new content and old content
+            # would not change throws a telegram.error.BadRequest: Message is not modified: specified new
+            # message content and reply markup are exactly the same as a current content and reply markup
+            # of the message
+            await update.effective_message.edit_media(media=photo, reply_markup=reply_markup)
+        except telegram.error.BadRequest:
             pass
+    else:
+        await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+        await update.effective_message.edit_caption(caption=movie_caption, reply_markup=reply_markup)
 
-@bot.inline_handler(func=lambda query: len(query.query) > 0)
-def query_text(query):
-    results = db_search_movies(query.query)
-    inline_results = []
-    
-    for idx, (safe_key, original_name) in enumerate(results[:10]):
-        content = InputTextMessageContent(f"I found the movie: `{original_name}`\n\nSearch for it in the bot: @{BOT_USERNAME}", parse_mode="Markdown")
-        item = InlineQueryResultArticle(
-            id=str(idx),
-            title=original_name,
-            input_message_content=content,
-            description="Click to share movie info"
-        )
-        inline_results.append(item)
-        
-    try:
-        bot.answer_inline_query(query.id, inline_results)
-    except Exception:
-        pass
 
-def daily_report():
-    """Sends a daily summary to the admin."""
-    while True:
-        time.sleep(86400) # Sleep for 24 hours (86400 seconds)
+async def movie(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Fetches the movie gotten from the callback"""
+    category, movie_id = update.effective_message.text.split('_')
+    category = "movie" if category == '/m' else "tv"
+
+    req = requests.get(
+        f'https://api.themoviedb.org/3/{category}/{id}?api_key={api_key}')
+
+    if req.status_code == 200:
+        req = req.json()
+        # get the image for the movie
+        movie_poster_url = f'https://image.tmdb.org/t/p/w500{req["poster_path"]}'
+        file_obj = await get_raw_image(movie_poster_url)
+
+        imdb_link = f'IMDB LINK: https://www.imdb.com/title/{req["imdb_id"]}\n' if req.get("imdb_id") else ''
+
+        # the result gotten from the api can have either a title key or a name key
+        # based on if the request is a movie or series
+        title_key, release_date_key = get_movie_type(req)
+        caption = f'🎬Title: {req.get(title_key)}\n' \
+                  f' 🎯Released: {req.get(release_date_key)}\n' \
+                  f'Overview: {req.get("overview")[:200]}\n' \
+                  f' {imdb_link}' \
+                  f' Voted: {req.get("vote_average")}\n' \
+                  f'Tagline: {req.get("tagline")}\n'
+
+        genre = ''
+        # join the genres together
+        if req.get('genres'):
+            genre += ','.join([items['name'] for index, items in enumerate(req['genres']) if index < 6])
+
+        # check if the photo was converted successfully
+        if file_obj:
+            await update.effective_user.send_chat_action(action=ChatAction.UPLOAD_PHOTO)
+            await update.effective_message.reply_photo(photo=file_obj, caption=f'{caption} 🎭Genres: {genre}')
+        else:
+            await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+            await update.effective_message.reply_text(text=f'{caption} 🎭Genres: {genre}')
+
+        title = req.get(title_key)
+        # slice the tile if it's too long
+        title = title[:50]
+        callback_prefix = f'download_movie_{title}' if category == 'movie' else f'download_series_{title}'
+        keyboard = [
+            [
+                InlineKeyboardButton(text='DOWNLOAD', callback_data=callback_prefix)
+            ]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        # Send message with text and appended InlineKeyboard
+        await update.message.reply_text(text='DOWNLOAD LINKS', reply_markup=reply_markup)
+    else:
+        await update.message.reply_text(text="The requested resource could not be found")
+    return START_ROUTES
+
+
+async def get_type(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Get the type of movie that the user searched for
+    """
+    keyboard = [
+        [
+            InlineKeyboardButton(text='Movie', callback_data=str('movie: ' + update.effective_message.text.lower())),
+            InlineKeyboardButton(text='Series', callback_data=str('series: ' + update.effective_message.text.lower()))
+        ]
+    ]
+    await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.effective_message.reply_text(
+        text=f'Is {update.effective_message.text} a Movie Or a Series. Select One..',
+        reply_markup=reply_markup)
+
+
+async def handle_invalid_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Informs the user that the button is no longer available."""
+    await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+    await update.callback_query.answer()
+    await update.effective_message.edit_text(
+        "Sorry, I could not process this button click 😕 Please request for the item again."
+    )
+
+
+async def search_item(update: Update, message) -> None:
+    """Searches for the movie requested"""
+    query = update.callback_query
+    await query.answer()
+    await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+
+    movie_name = query.data.split(':')[1]
+    await update.callback_query.message.edit_text(f"Showing Search results for {movie_name}")
+
+    # get the request type
+    category = 'movie' if 'movie' in query.data.lower() else 'tv'
+
+    # call the search function to search and return the movie
+    req = await search(movie_name, category=category)
+
+    req_cols = ['overview', 'original_language', 'vote_average', 'id', 'poster_path', 'backdrop_path']
+
+    if req:
+        # send the first message with the pagination links
+        item = req[0]
+
+        # the result gotten from the api can have either a title as a key or a name as a key
+        # depending on if it is a movie or series
+        if category == 'movie':
+            title_key = 'title'
+            # append the release_date and title_key property
+            # so that the pagination can be saved with this property
+            req_cols.append('release_date')
+        else:
+            title_key = 'name'
+            req_cols.append('first_air_date')
+        req_cols.append(title_key)
+
+        # get the image for the movie
+        movie_poster_url = f'https://image.tmdb.org/t/p/w500{item["poster_path"]}'
+        file_obj = await get_raw_image(movie_poster_url=movie_poster_url)
+
+        # generate a new UUID
+        unique_id = uuid.uuid4()
+
+        # convert the UUID to a string
+        unique_id_str = str(unique_id)[:4]
+
+        if len(req) > 1:
+            keyboard = [
+                [
+                    InlineKeyboardButton(text=f'🗒 1 / {len(req)}',
+                                         callback_data="-----"),
+                    InlineKeyboardButton(text='Next>>',
+                                         callback_data='page-{}:2'.format(unique_id_str))
+                ]
+            ]
+        else:
+            keyboard = [
+                [
+                    InlineKeyboardButton(text=f'🗒 1',
+                                         callback_data="-----"),
+                ]
+            ]
+
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        released = 'release_date' if item.get('release_date', None) else 'first_air_date'
+        link_prefix = 'm' if title_key == 'title' else 's'
+        link = '/{}_{}'.format(link_prefix, item['id'])
+        movie_caption = f"🎬Title: {item[title_key]}\n " \
+                        f"📃Click to view: {link}\n " \
+                        f"🔤Language: {item['original_language']}\n " \
+                        f"🎯Released: {item[released]}\n" \
+                        f" ✅Voted: {item['vote_average']}"
         try:
-            total_users = db_get_users_count()
-            total_movies = len(db_get_all_movies())
-            report_text = (
-                "📈 *Daily Bot Report*\n\n"
-                f"👥 *Total Users:* {total_users}\n"
-                f"🎬 *Total Movies:* {total_movies}\n"
+            await update.effective_user.send_chat_action(action=ChatAction.UPLOAD_PHOTO)
+            await update.callback_query.message.reply_photo(photo=file_obj,
+                                                            caption=movie_caption,
+                                                            reply_markup=reply_markup)
+
+        except telegram.error.BadRequest:
+            await update.callback_query.message.reply_text(
+                'Sorry no Photo Available for this movie so use'
+                ' the release date to determine if this is your search item')
+            await update.callback_query.message.reply_text(
+                text=movie_caption,
+                reply_markup=reply_markup
             )
-            users = db_get_users()
-            for uid in users:
-                try:
-                    user = bot.get_chat(uid)
-                    clean_admin = ADMIN_USERNAME.replace("@", "").lower()
-                    if user.username and user.username.lower() == clean_admin:
-                        bot.send_message(uid, report_text, parse_mode='Markdown')
-                        break
-                except Exception:
-                    pass
-        except Exception as e:
-            print(f"Daily report error: {e}")
 
-if __name__ == "__main__":
-    from keep_alive import keep_alive
-    keep_alive()
-    
-    # Start the daily report background thread
-    threading.Thread(target=daily_report, daemon=True).start()
-    
-    print("Bot is running...")
-    bot.infinity_polling()
+        # check if the user already has a list of pagination's
+        userItems = ResultsCache.get(update.effective_message.chat_id, None)
+        if userItems:
+            length = len(userItems)
+            if length >= 3:
+                # delete the first item in the  dictionary
+                dict_key = list(userItems.keys())[0]
+                userItems.pop(dict_key)
+            # save the results and update the user's list for easy pagination
+            ResultsCache[update.effective_message.chat_id].update(
+                {unique_id_str:  [{f'{index + 1}': {key: movie_item[key] for key in req_cols}
+                                   for index, movie_item in enumerate(req)}]}
+            )
+        else:
+            # save the results for easy pagination
+            ResultsCache[update.effective_message.chat_id] = {
+                unique_id_str: [{f'{index + 1}': {key: movie_item[key] for key in req_cols}
+                                for index, movie_item in enumerate(req)}]
+            }
+
+    else:
+        await update.callback_query.message.reply_text(
+            f'No results for {query.data}, was found...are you sure you typed the correct thing?'
+            f' Please refer to /usage')
+
+
+async def download_links(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Show new choice of buttons"""
+    query = update.callback_query
+    await query.answer()
+
+    download_type, title = query.data.split('_')[1:]
+
+    if download_type == 'series':
+        await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+        await query.edit_message_text('This is a series so make sure you have a strong internet connection')
+
+    await query.edit_message_text('Connecting to the database....')
+
+    title = title.lower()
+    keyboard = []
+
+    link5 = tfpdl(download_type, title)
+    # the tfpdl function is an async generator function
+    if link5:
+        async for item in link5:
+            # loop through the list asynchronously
+            if isinstance(item, list):
+                # this is true if this is the actual fetched movie download link
+                await query.edit_message_text('Connected...')
+                for link in item:
+                    keyboard.append(
+                        [
+                            InlineKeyboardButton(f"{link.get('title')}", callback_data=str(ONE), url=link.get('url'))
+                        ]
+                    )
+                break
+
+            elif isinstance(item, int):
+                # if this is the progress of this scraping
+                await query.edit_message_text(text=f'Connecting.....{str(item)}%')
+                if item == 100:
+                    await query.edit_message_text(text=f'Collecting data....')
+            else:
+                # function yields some information string
+                await query.edit_message_text(text=f'{item}')
+
+    await update.effective_user.send_chat_action(action=ChatAction.TYPING)
+    link3 = await netnaija_web_scrapper(title)
+    if link3:
+        await query.edit_message_text('Connected To database...')
+        for link in link3:
+            keyboard.append(
+                [
+                    InlineKeyboardButton(text=link.get('text'), callback_data=str(ONE), url=link.get('url'))
+                ]
+            )
+
+    link4 = await search_torrent1337x(movie_type=download_type, title=title)
+    if link4:
+        await query.edit_message_text('Getting torrents....')
+        for index, link in enumerate(link4):
+            keyboard.append(
+                [
+                    InlineKeyboardButton(text="TORRENT LINK", callback_data=str(ONE), url=link)
+                ]
+            )
+            # we don't want unnecessary and repeated torrents
+            if index > 3:
+                break
+
+    keyboard.append(
+        [
+            InlineKeyboardButton(f'Complaints?..Click here to chat with admin', url='https://t.me/teraderr')
+         ]
+    )
+
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    if len(keyboard) <= 1:
+        await query.edit_message_text('Links Not Found')
+    else:
+        await query.edit_message_text('Click any to download', reply_markup=reply_markup)
+    return START_ROUTES
+
+
+async def two(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Show new choice of buttons"""
+    query = update.callback_query
+    await query.answer('We dont have this item in the database', show_alert=True)
+    return START_ROUTES
+
+
+async def upcoming(update, context):
+    await update.message.reply_text('1.More Movie and series support for richer links and wider range of movies!')
+
+
+async def contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(
+        'If you have any issues or complaints message admin @teraderr for any issues')
+
+
+async def usage(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        'Step 1:Type the name of your search eg the witcher\n'
+        'Step 2: Select the category after\n '
+        'Step 3: If item is found select your item from the search results tap on the "click to view movie"\n'
+        'Step 4:If you wish to download click on the download button\n'
+        'Step 5: Click on the downloads links if available'
+    )
+
+
+async def disclaimer(update, context):
+    await update.message.reply_text(
+        'NOTE:DOWNLOAD LINKS ARE NOT ACCURATE AND ARE NOT PART OF THE DATABASE THEY BELONG '
+        'TO OTHER WEBSITES!\n WE OWE NO RESPONSIBILITY TO INAPPROPRIATE CONTENTS!')
+
+
+async def help_func(update, message):
+    await update.message.reply_text(
+        "If you click on a download link and it  takes you to a page with the title"
+        " xxprox... just complete the recaptcha by clicking 'i am not a robot' after the"
+        " 'verify that you are a human text' and your download should start promptly ")
+
+
+def error(update, context):
+    """Log Errors caused by Updates."""
+    logger.warning('Update "%s" caused error "%s"', update, context.error)
+
+
+def main():
+    # Use the pattern parameter to pass CallbackQueries with specific
+    # data pattern to the corresponding handlers.
+    # ^ means "start of line/string"
+    # $ means "end of line/string"
+    # So ^ABC$ will only allow 'ABC'
+    # Can test for different patterns using the '|' seperator
+    # so to attach two patterns to one function you can write pattern1|pattern2
+    application = Application.builder().token(TOKEN).build()
+    application.add_error_handler(error)
+    con_hand = ConversationHandler(
+        entry_points=[MessageHandler(filters.Regex(r"[_]+[0-9]+"), movie)],
+        states={
+            START_ROUTES: [
+                CallbackQueryHandler(download_links, pattern="^" + str(ONE) + "$"),
+                CallbackQueryHandler(two, pattern="^" + str(TWO) + "$"),
+            ],
+        },
+        fallbacks=[MessageHandler(filters.Regex(r'[_]+[0-9]+'), movie)],
+    )
+    handler = telegram.ext.TypeHandler(Update, callback)  # Making a handler for the type Update
+    application.add_handler(handler, -1)
+    application.add_handler(
+        CallbackQueryHandler(handle_invalid_button, pattern=InvalidCallbackData)
+    )
+    application.add_handler(CallbackQueryHandler(two, pattern="^" + str(TWO) + "$"))
+    application.add_handler(CallbackQueryHandler(search_item, pattern='^' + r"[movie]|[series]" + "+"))
+    application.add_handler(CallbackQueryHandler(download_links, pattern="^" + '[download_movie_]|[download_series_]+'))
+    application.add_handler(CallbackQueryHandler(handle_pagination, pattern="^" + 'page-' + '+'))
+    application.add_handler(MessageHandler(filters.Regex(r"[_]+[0-9]+"), movie))
+    application.add_handler(CommandHandler('disclaimer', disclaimer))
+    application.add_handler(CommandHandler('usage', usage))
+    application.add_handler((CommandHandler('start', start)))
+    application.add_handler(CommandHandler('upcoming', upcoming))
+    application.add_handler(CommandHandler('help', help_func))
+    application.add_handler(MessageHandler(filters.TEXT, get_type))
+    application.add_handler(con_hand)
+    if os.environ.get('DEBUG', False):
+        application.run_polling()
+    else:
+        application.run_webhook()
+
+
+if __name__ == '__main__':
+    main()
